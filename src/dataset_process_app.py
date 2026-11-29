@@ -37,6 +37,8 @@ from pretreatment import (
     mask_to_box,
     prepare_processed_image,
     segment_image,
+    seuil_image,
+    prepare_image_seuiled,
 )
 
 """ 
@@ -73,6 +75,10 @@ class DatasetProcessWindow(QMainWindow):
         self.preview_pixmap: QPixmap | None = None
         # original image shown currently
         self.current_original_image: Image.Image | None = None
+
+        # image seuiled
+        self.image_seuiled_pixmap: QPixmap | None = None
+        self.image_seuiled: Image.Image | None = None
 
 
     def _build_ui(self) -> None:
@@ -122,6 +128,7 @@ class DatasetProcessWindow(QMainWindow):
         layout.setSpacing(8)
         self._build_file_controls(layout, panel)
         self._build_canvas_tools(layout, panel)
+        self._build_image_seuiled_preview_controls(layout, panel)
         self._build_size_controls(layout, panel)
         self._build_preview_controls(layout, panel)
         self._build_save_controls(layout, panel)
@@ -179,9 +186,12 @@ class DatasetProcessWindow(QMainWindow):
             spinbox.setValue(default_value)
             spinbox.setSuffix(" px")
             spinbox.setMinimumHeight(30)
-        size_layout: QFormLayout = QFormLayout()
-        size_layout.addRow("Width", self.output_width_spinbox)
-        size_layout.addRow("Height", self.output_height_spinbox)
+        size_layout: QHBoxLayout = QHBoxLayout()
+        size_layout.setSpacing(2)
+        size_layout.addWidget(QLabel("Width"))
+        size_layout.addWidget(self.output_width_spinbox)
+        size_layout.addWidget(QLabel("height"))
+        size_layout.addWidget(self.output_height_spinbox)
         layout.addLayout(size_layout)
 
     def _build_preview_controls(self, layout: QVBoxLayout, parent: QWidget) -> None:
@@ -196,6 +206,18 @@ class DatasetProcessWindow(QMainWindow):
         self.update_preview_button: QPushButton = QPushButton("Update preview", parent)
         layout.addWidget(self.preview_label)
         layout.addWidget(self.update_preview_button)
+
+    def _build_image_seuiled_preview_controls(self, layout: QVBoxLayout, parent: QWidget) -> None:
+        layout.addWidget(QLabel("Image seuiled", parent))
+        self.image_seuiled_label: QLabel = QLabel("Please select a image", parent)
+        self.image_seuiled_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_seuiled_label.setFrameShape(QFrame.Shape.StyledPanel)
+        self.image_seuiled_label.setMinimumSize(160, 160)
+        self.image_seuiled_label.setMaximumHeight(220)
+        self.image_seuiled_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.image_seuiled_label.installEventFilter(self)
+        layout.addWidget(self.image_seuiled_label)
+        pass
 
     def _build_save_controls(self, layout: QVBoxLayout, parent: QWidget) -> None:
         self.class_label_edit: QLineEdit = QLineEdit(parent)
@@ -287,6 +309,7 @@ class DatasetProcessWindow(QMainWindow):
         self.class_label_edit.clear()
         self.statusBar().showMessage(f"Opened image: {image_path.name}")
         self.current_original_image = self.image_canvas.get_original_image()
+        self.update_image_seuiled()
         return True
 
     def load_previous_image(self) -> None:
@@ -362,6 +385,23 @@ class DatasetProcessWindow(QMainWindow):
         if not mask.any():
             self.statusBar().showMessage("No foreground detected")
 
+    def update_image_seuiled(self) -> None:
+        image: Image.Image | None = self.image_canvas.get_original_image()
+        if image is None:
+            QMessageBox.warning(self, "Current image is null")
+            self._clear_image_seuiled()
+            return
+        try:
+            self.image_seuiled = prepare_image_seuiled(image,self.background_rng)
+        except (OSError, ValueError) as error:
+            self._clear_processed_preview()
+            QMessageBox.warning(self, "Processing failed", str(error))
+            return
+        
+        self.image_seuiled_pixmap = QPixmap.fromImage(ImageQt(self.image_seuiled))
+        self._show_image_seuiled()
+        
+
     def update_preview(self) -> None:
         crop_box: tuple[int, int, int, int] | None = self.image_canvas.get_crop_box()
         image: Image.Image | None = self.image_canvas.get_original_image()
@@ -386,10 +426,26 @@ class DatasetProcessWindow(QMainWindow):
         self.preview_pixmap = QPixmap.fromImage(ImageQt(self.processed_image))
         self._show_preview()
 
+    def _clear_image_seuiled(self) -> None:
+        self.image_seuiled = None
+        self.image_seuiled_pixmap = None
+        self._show_image_seuiled()
+
     def _clear_processed_preview(self) -> None:
         self.processed_image = None
         self.preview_pixmap = None
         self._show_preview()
+
+    def _show_image_seuiled(self) -> None:
+        if self.image_seuiled_pixmap is None:
+            self.image_seuiled_label.clear()
+            self.image_seuiled_label.setText("Please select a image")
+            return
+        self.image_seuiled_label.setPixmap(self.image_seuiled_pixmap.scaled(
+                self.image_seuiled_label.contentsRect().size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+        ))
 
     def _show_preview(self) -> None:
         if self.preview_pixmap is None:

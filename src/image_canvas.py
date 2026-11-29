@@ -339,9 +339,10 @@ class ImageCanvas(QGraphicsView):
             event.accept()
             return
         current_scale: float = self.transform().m11()
-        target_scale: float = max(
-            self.fit_scale, min(current_scale * 1.2 ** steps, self.fit_scale * 20.0)
-        )
+        # use the fit scale as a reference so we can zoom out past it
+        min_scale: float = self.fit_scale * 0.05
+        max_scale: float = self.fit_scale * 20.0
+        target_scale: float = max(min_scale, min(current_scale * 1.2 ** steps, max_scale))
         self.auto_fit_enabled = False
         self.scale(target_scale / current_scale, target_scale / current_scale)
         event.accept()

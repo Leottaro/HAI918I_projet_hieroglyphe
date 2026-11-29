@@ -11,8 +11,8 @@ from sam2.sam2_image_predictor import SAM2ImagePredictor
 from config import KA_DATA_DIR, PROJECT_ROOT, SEED
 
 
-MAX_REGION_FRACTION: float = 0.80
-MIN_REGION_FRACTION: float = 0.10
+MAX_REGION_FRACTION: float = 0.70
+MIN_REGION_FRACTION: float = 0.05
 POINTS_PER_REGION: int = 5
 DEFAULT_OUTPUT_SIZE: tuple[int, int] = (160, 160)
 SAM_MODEL_CONFIG: str = "configs/sam2.1/sam2.1_hiera_s.yaml"
@@ -31,6 +31,17 @@ def create_sam_predictor(device_name: str = "cpu") -> SAM2ImagePredictor:
         mode="eval",
     )
     return SAM2ImagePredictor(sam_model)
+
+""" seuil image and clean"""
+def seuil_image(
+        rgb: np.ndarray,
+        rng: np.random.Generator
+) -> np.ndarray:
+    gray: np.ndarray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    _, binary = cv2.threshold(
+        gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU
+    )
+    return binary
 
 """
 return binary image cleaned,
@@ -118,6 +129,16 @@ def mask_to_box(mask: np.ndarray) -> tuple[int, int, int, int] | None:
 
     return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
 
+
+"""prepare seuiled image"""
+def prepare_image_seuiled(
+        image: Image.Image,
+        rng: np.random.Generator,
+) -> Image.Image:
+    rgb: np.ndarray = np.array(image)
+    binary = seuil_image(rgb, rng)
+    image_seuiled: Image.Image = Image.fromarray(binary)
+    return image_seuiled
 
 """
 cut original image by current box,
