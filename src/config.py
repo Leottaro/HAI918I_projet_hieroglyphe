@@ -1,4 +1,4 @@
-"""Shared configuration for the Glyphnet experiment."""
+"""Shared settings for candidate crops and the optional crop filter."""
 
 from pathlib import Path
 import torch
@@ -6,9 +6,9 @@ import torch
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 
-DATA_DIR: Path = PROJECT_ROOT / "data" / "glyphnet_data" / "Preprocessed"
-
-KA_DATA_DIR: Path = PROJECT_ROOT / "data" / "Image_DAO_Sith"
+CROP_FILTER_DATA_DIR: Path = PROJECT_ROOT / "data" / "crop_filter"
+CROP_FILTER_CHECKPOINT: Path = PROJECT_ROOT / "checkpoints" / "character_crop_filter.pt"
+CROP_FILTER_TARGET_RECALL: float = 0.90
 
 # Image dimension [height, width]
 IMAGE_SIZE: tuple[int, int] = (75, 50)
@@ -16,15 +16,3 @@ IMAGE_SIZE: tuple[int, int] = (75, 50)
 device = torch.accelerator.current_accelerator().type if torch.accelerator.is_available() else "cpu"
 
 SEED: int = 42
-
-TOP_K_CLASSES = 40  # the top k classes that we want to classify
-
-TRAIN_RATIO: float = 0.70
-VAL_RATIO: float = 0.15
-TEST_RATIO: float = 0.15
-
-BATCH_SIZE: int = 32
-
-LEARNING_RATE: float = 1e-3 
-
-EPOCHS = 15

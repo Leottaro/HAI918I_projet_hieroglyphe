@@ -1,13 +1,11 @@
 from math import ceil, floor
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
-from PIL.ImageQt import ImageQt, fromqpixmap
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PIL.ImageQt import fromqpixmap
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPen, QPixmap, QResizeEvent, QWheelEvent
 from PySide6.QtWidgets import (
-    QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsPixmapItem,
     QGraphicsRectItem,
@@ -16,52 +14,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-
-"""a guide point for SAM, it could be positive or negative"""
-class PromptPoint(QGraphicsEllipseItem):
-
-    def __init__(self, position: QPointF, label: int, bounds: QRectF) -> None:
-        super().__init__(-5, -5, 10, 10)
-        self.label: int = label
-        self.bounds: QRectF = bounds
-        color: QColor = QColor("#24b266" if label == 1 else "#e34b57")
-        self.setBrush(color)
-        self.setPen(QPen(QColor("white"), 1.5))
-        self.setZValue(10)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
-        self.setPos(position)
-
-    # limite its position on canvas
-    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object) -> object:
-        if (
-            change == QGraphicsItem.GraphicsItemChange.ItemPositionChange
-            and isinstance(value, QPointF)
-        ):
-            return QPointF(
-                max(self.bounds.left(), min(value.x(), self.bounds.right() - 1)),
-                max(self.bounds.top(), min(value.y(), self.bounds.bottom() - 1)),
-            )
-        return super().itemChange(change, value)
+from pretreatment import CropBox
 
 
-""" selection box moveable for SAM or cut image"""
 class SelectionBox(QGraphicsRectItem):
-
-    def __init__(self, bounds: QRectF) -> None:
+    # assign each automatic candidate a color and keep manual boxes yellow
+    def __init__(self, bounds: QRectF, candidate_index: int | None = None) -> None:
         super().__init__()
-        self.bounds: QRectF = bounds
-        pen: QPen = QPen(QColor("#ffd54f"), 6)
+        self.bounds = bounds
+        color = (
+            QColor("#ffd54f") if candidate_index is None
+            else QColor.fromHsv((205 + candidate_index * 137) % 360, 205, 230)
+        )
+        pen = QPen(color, 4)
         pen.setCosmetic(True)
         self.setPen(pen)
         self.setZValue(5)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
 
-    # limite box position and range
+    # keep the moved rectangle inside the original image
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object) -> object:
         if (
             change == QGraphicsItem.GraphicsItemChange.ItemPositionChange
@@ -81,20 +53,20 @@ class SelectionBox(QGraphicsRectItem):
         return super().itemChange(change, value)
 
 
-""" canvas where we can manipulate prompt points, selection box on image"""
 class ImageCanvas(QGraphicsView):
+    crop_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
-        self.prompt_items: list[PromptPoint] = []   # a list to stock all prompt points
-        self.box_item: SelectionBox | None = None   # only one selection box can be create
+        self.box_items: list[SelectionBox] = []
+        self.box_item: SelectionBox | None = None  # active box for the crop
 
         # mouse operation state
         self.draft_box_item: SelectionBox | None = None
         self.box_start_scene_position: QPointF | None = None
         self.pan_last_view_position: QPoint | None = None    # mouse position in view when move the canvas
-        self.dragged_item: PromptPoint | SelectionBox | None = None
+        self.dragged_item: SelectionBox | None = None
         self.drag_offset_scene: QPointF = QPointF()
         self.auto_fit_enabled: bool = True
         self.fit_scale: float = 1.0
@@ -104,28 +76,20 @@ class ImageCanvas(QGraphicsView):
         # image shown currently
         self.image_item: QGraphicsPixmapItem = self.graphics_scene.addPixmap(QPixmap())
         self.image_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
-        # mask segement by SAM overlay on image
-        self.mask_overlay_item: QGraphicsPixmapItem = QGraphicsPixmapItem(self.image_item)
-        self.mask_overlay_item.setZValue(1)
-        self.mask_overlay_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
 
-    
-
-    """load a new image to show, clean old image"""
+    # replace the source image and reset the canvas tools
     def load_image(self, image_path: Path) -> bool:
         pixmap: QPixmap = QPixmap(str(image_path))
         if pixmap.isNull():
             return False
         pixmap.setDevicePixelRatio(1.0)
-        self.clear_prompt_points()
         self.clear_draft_box()
-        self.clear_box()
+        self.clear_boxes()
         self.pan_last_view_position = None
         self.dragged_item = None
         self.unsetCursor()
@@ -134,14 +98,14 @@ class ImageCanvas(QGraphicsView):
         self.fit_image()
         return True
 
-    """ return image not processed in format Python Imaging"""
+    # return the same source pixels used by the canvas coordinates
     def get_original_image(self) -> Image.Image | None:
         pixmap: QPixmap = self.image_item.pixmap()
         if pixmap.isNull():
             return None
         return fromqpixmap(pixmap).convert("RGB")
 
-    """ fit image into window"""
+    # reset the view to fit the source image
     def fit_image(self) -> None:
         if self.image_item.pixmap().isNull():
             return
@@ -150,82 +114,40 @@ class ImageCanvas(QGraphicsView):
         self.fit_scale = self.transform().m11()
         self.auto_fit_enabled = True
 
-    """ add a new prompt point and draw it """
-    def add_prompt(self, position: QPointF, label: int) -> None:
-        bounds: QRectF = self.image_item.boundingRect()
-        if not (
-            bounds.left() <= position.x() < bounds.right()
-            and bounds.top() <= position.y() < bounds.bottom()
-        ):
-            return
-        point: PromptPoint = PromptPoint(position, label, bounds)
-        self.graphics_scene.clearSelection()
-        self.graphics_scene.addItem(point)
-        point.setSelected(True)
-        self.prompt_items.append(point)
+    # read the active box for single-crop preview and saving
+    def get_crop_box(self) -> CropBox | None:
+        return self._crop_box_for_item(self.box_item) if self.box_item is not None else None
 
-    """ retutn all prompt points position and lables for SAM"""
-    def get_prompts(self) -> tuple[np.ndarray, np.ndarray]:
-        coordinates: list[tuple[float, float]] = []
-        labels: list[int] = []
-        for point in self.prompt_items:
-            position: QPointF = point.scenePos()
-            coordinates.append((position.x(), position.y()))
-            labels.append(point.label)
-        return (
-            np.array(coordinates, dtype=np.float32).reshape(-1, 2),
-            np.array(labels, dtype=np.int32),
-        )
+    # read all boxes in display order, including edits
+    def get_crop_boxes(self) -> list[CropBox]:
+        return [crop for box in self.box_items if (crop := self._crop_box_for_item(box)) is not None]
 
-    def clear_prompt_points(self) -> None:
-        for point in self.prompt_items.copy():
-            self._remove_prompt(point)
-
-    def delete_selected_prompts(self) -> None:
-        for point in self.prompt_items.copy():
-            if point.isSelected():
-                self._remove_prompt(point)
-        if self.prompt_items:
-            self.prompt_items[-1].setSelected(True)
-
-    def clear_prompts_outside_box(self) -> None:
-        if self.box_item is None:
-            return
-        scene_rect: QRectF = self.box_item.mapRectToScene(self.box_item.rect())
-        for point in self.prompt_items.copy():
-            if not scene_rect.contains(point.scenePos()):
-                self._remove_prompt(point)
-
-    def _remove_prompt(self, point: PromptPoint) -> None:
-        if self.dragged_item is point:
-            self.dragged_item = None
-        self.graphics_scene.removeItem(point)
-        self.prompt_items.remove(point)
-
-
-    """ return selection box range on image (left, top, right, bottom)"""
-    def get_crop_box(self) -> tuple[int, int, int, int] | None:
-        if self.box_item is None:
-            return None
-        rect: QRectF = self.box_item.mapRectToScene(self.box_item.rect()).intersected(
-            self.image_item.boundingRect()
-        )
+    def _crop_box_for_item(self, item: SelectionBox) -> CropBox | None:
+        rect: QRectF = item.mapRectToScene(item.rect()).intersected(self.image_item.boundingRect())
         if rect.isEmpty():
             return None
         return floor(rect.left()), floor(rect.top()), ceil(rect.right()), ceil(rect.bottom())
 
-    """ clean old selection box and set a new box"""
-    def set_crop_box(self, box: tuple[int, int, int, int] | None) -> None:
+    # display candidates and select the first one
+    def show_crop_boxes(self, boxes: list[CropBox]) -> None:
         self.clear_draft_box()
-        self.clear_box()
-        if box is None:
-            return
-        left, top, right, bottom = box
-        self.box_item = SelectionBox(self.image_item.boundingRect())
-        self.box_item.setRect(QRectF(left, top, right - left, bottom - top))
-        self.graphics_scene.addItem(self.box_item)
+        self.clear_boxes()
+        for index, (left, top, right, bottom) in enumerate(boxes):
+            item = SelectionBox(self.image_item.boundingRect(), index)
+            item.setRect(QRectF(left, top, right - left, bottom - top))
+            self.graphics_scene.addItem(item)
+            self.box_items.append(item)
+        if self.box_items:
+            self._activate_box(self.box_items[0])
+
+    def _activate_box(self, box: SelectionBox) -> None:
+        if self.box_item is not None:
+            self.box_item.setZValue(5)
+        self.box_item = box
+        box.setZValue(6)
         self.graphics_scene.clearSelection()
-        self.box_item.setSelected(True)
+        box.setSelected(True)
+        self.crop_changed.emit()
 
     def clear_draft_box(self) -> None:
         self.box_start_scene_position = None
@@ -233,48 +155,36 @@ class ImageCanvas(QGraphicsView):
             self.graphics_scene.removeItem(self.draft_box_item)
             self.draft_box_item = None
 
-    def clear_box(self) -> None:
-        if self.box_item is not None:
-            if self.dragged_item is self.box_item:
-                self.dragged_item = None
-            self.graphics_scene.removeItem(self.box_item)
-            self.box_item = None
-        self.clear_mask()
+    def clear_boxes(self) -> None:
+        for box in self.box_items:
+            self.graphics_scene.removeItem(box)
+        self.box_items.clear()
+        self.box_item = None
+        self.dragged_item = None
+        self.crop_changed.emit()
 
-    def clear_mask(self) -> None:
-        self.mask_overlay_item.setPixmap(QPixmap())
-
-    def show_segmentation(self, mask: np.ndarray, box: tuple[int, int, int, int] | None) -> None:
-        pixmap: QPixmap = self.image_item.pixmap()
-        if mask.shape != (pixmap.height(), pixmap.width()):
-            raise ValueError("Mask size must match the original image")
-        self.set_crop_box(box)
-        if box is None:
+    def delete_selected_box(self) -> None:
+        box = self.box_item
+        if box is None or not box.isSelected():
             return
-        height, width = mask.shape
-        rgba: np.ndarray = np.zeros((height, width, 4), dtype=np.uint8)
-        rgba[mask.astype(bool)] = (0, 120, 255, 90)
-        overlay: Image.Image = Image.fromarray(rgba)
-        self.mask_overlay_item.setPixmap(QPixmap.fromImage(ImageQt(overlay)))
-
-    def delete_selected_items(self) -> None:
-        if self.box_item is not None and self.box_item.isSelected():
-            self.clear_box()
+        self.graphics_scene.removeItem(box)
+        self.box_items.remove(box)
+        self.box_item = None
+        self.dragged_item = None
+        if self.box_items:
+            self._activate_box(self.box_items[0])
         else:
-            self.delete_selected_prompts()
+            self.crop_changed.emit()
 
-    """ mouse press event call back"""
-    # if left click a prompt point, select it and can move it
-    # if left click a selection boc, select it and can move it
-    # if right click, add a negative prompt point
+    # start panning, drawing or moving a crop depending on the mouse gesture
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if self.image_item.pixmap().isNull():
             event.accept()
             return
         self.setFocus(Qt.FocusReason.MouseFocusReason)
-        view_position: QPoint = event.position().toPoint()
-        scene_position: QPointF = self.mapToScene(view_position)
-        wants_pan: bool = event.button() == Qt.MouseButton.MiddleButton or (
+        view_position = event.position().toPoint()
+        scene_position = self.mapToScene(view_position)
+        wants_pan = event.button() == Qt.MouseButton.MiddleButton or (
             event.button() == Qt.MouseButton.LeftButton
             and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         )
@@ -285,20 +195,12 @@ class ImageCanvas(QGraphicsView):
             if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                 if self.image_item.boundingRect().contains(scene_position):
                     self._begin_box(scene_position)
-            else:
-                item: PromptPoint | SelectionBox | None = self._find_editable_item(view_position)
-                if item is None:
-                    self.add_prompt(scene_position, label=1)
-                else:
-                    self.graphics_scene.clearSelection()
-                    item.setSelected(True)
-                    self.dragged_item = item
-                    self.drag_offset_scene = scene_position - item.pos()
-        elif event.button() == Qt.MouseButton.RightButton:
-            self.add_prompt(scene_position, label=0)
+            elif (box := self._find_box_border(view_position)) is not None:
+                self._activate_box(box)
+                self.dragged_item = box
+                self.drag_offset_scene = scene_position - box.pos()
         event.accept()
 
-    """ move canvas or prompt point or selection box """
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         view_position: QPoint = event.position().toPoint()
         scene_position: QPointF = self.mapToScene(view_position)
@@ -313,7 +215,7 @@ class ImageCanvas(QGraphicsView):
             return
         event.accept()
 
-    """ record mouse position in view when moving canvas / create the selection box """
+    # finish a pan, a new crop or a box drag
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self.pan_last_view_position is not None and event.button() in (
             Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton
@@ -324,10 +226,12 @@ class ImageCanvas(QGraphicsView):
             if self.draft_box_item is not None:
                 self._update_draft_box(self.mapToScene(event.position().toPoint()))
                 self._commit_draft_box()
-            self.dragged_item = None
+            if self.dragged_item is not None:
+                self.dragged_item = None
+                self.crop_changed.emit()
         event.accept()
 
-    """ scale the canvas"""
+    # zoom relative to the fit scale
     def wheelEvent(self, event: QWheelEvent) -> None:
         if self.image_item.pixmap().isNull():
             event.ignore()
@@ -349,7 +253,7 @@ class ImageCanvas(QGraphicsView):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            self.delete_selected_items()
+            self.delete_selected_box()
             event.accept()
         else:
             super().keyPressEvent(event)
@@ -385,13 +289,11 @@ class ImageCanvas(QGraphicsView):
         rect: QRectF = self.draft_box_item.rect()
         if rect.width() >= 1 and rect.height() >= 1:
             # only new box is created, we clean old box
-            self.clear_box()
-            self.box_item = self.draft_box_item
+            self.clear_boxes()
+            box = self.draft_box_item
             self.draft_box_item = None
-            self.box_item.setZValue(5)
-            self.graphics_scene.clearSelection()
-            self.box_item.setSelected(True)
-            self.clear_prompts_outside_box()
+            self.box_items.append(box)
+            self._activate_box(box)
         self.clear_draft_box()
 
     def _pan_view(self, view_position: QPoint) -> None:
@@ -402,19 +304,15 @@ class ImageCanvas(QGraphicsView):
         self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
         self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
 
-    """ give a mouse position, return if in this position there is a objet can be edit"""
-    def _find_editable_item(self, view_position: QPoint) -> PromptPoint | SelectionBox | None:
-        for item in self.items(view_position):
-            if isinstance(item, PromptPoint):
-                return item
-        if self.box_item is None:
-            return None
-        scene_rect: QRectF = self.box_item.mapRectToScene(self.box_item.rect())
-        view_rect: QRectF = self.viewportTransform().mapRect(scene_rect)
-        outer: QRectF = view_rect.adjusted(-5, -5, 5, 5)
-        inner: QRectF = view_rect.adjusted(5, 5, -5, -5)
+    # detect a border in view coordinates so its hit area is independent of zoom
+    def _find_box_border(self, view_position: QPoint) -> SelectionBox | None:
         cursor: QPointF = QPointF(view_position)
-        inside_inner: bool = inner.isValid() and inner.contains(cursor)
-        if outer.contains(cursor) and not inside_inner:
-            return self.box_item
+        for box in sorted(self.box_items, key=lambda item: item.zValue(), reverse=True):
+            scene_rect: QRectF = box.mapRectToScene(box.rect())
+            view_rect: QRectF = self.viewportTransform().mapRect(scene_rect)
+            outer: QRectF = view_rect.adjusted(-5, -5, 5, 5)
+            inner: QRectF = view_rect.adjusted(5, 5, -5, -5)
+            inside_inner: bool = inner.isValid() and inner.contains(cursor)
+            if outer.contains(cursor) and not inside_inner:
+                return box
         return None

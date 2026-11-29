@@ -4,31 +4,16 @@ Projet du cours HAI918I consacré à la reconnaissance de caractères hiéroglyp
 
 ## Installation
 
-Depuis la racine du projet :
-
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
-```
+Créez et activez l’environnement Conda adapté à votre système. [Instructions d’installation](README_Conda.md)
 
 ## Utilisation
 
-Pour vérifier que les dépendances soient bien installées :
 ```bash
-.venv/bin/python src/libtest.py
+python src/dataset_process_app.py
 ```
 
-Pour exécuter le programme :
-```bash
-.venv/bin/python src/main.py
-```
+Ouvrez une image ou un dossier, puis cliquez sur **Find Ka crops**. Vous pouvez sélectionner et déplacer les cadres, ou tracer un cadre manuellement avec Maj et le bouton gauche. **Update preview** affiche la découpe sélectionnée. **Save candidate crops** exporte les cadres affichés en PNG RGB à la taille indiquée, par défaut 160 × 160. Le fichier `metadata.jsonl` conserve les coordonnées sur l’image source.
 
-## Dépendances
+## Filtre optionnel des découpes
 
-Les dépendances Python sont listées dans `requirements.txt`. Le fichier est actuellement minimal car le code source est en cours de construction. Après l'ajout d'une bibliothèque, installez-la dans le venv puis mettez à jour la liste, par exemple :
-
-```bash
-.venv/bin/python -m pip install "paquet"
-.venv/bin/python -m pip freeze > requirements.txt
-```
+Pour entraîner le filtre, enregistrez des découpes de plusieurs images dans `data/crop_filter` avec les étiquettes `character` et `background`. Lancez ensuite `python src/crop_filter.py`. Au prochain démarrage de l’interface, **Filter characters on export** utilise ce modèle pour filtrer l’export à 160 × 160. L’entraînement et l’inférence utilisent le même redimensionnement avec marges.

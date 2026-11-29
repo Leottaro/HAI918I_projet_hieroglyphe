@@ -1,152 +1,235 @@
-from pathlib import Path
+from enum import Enum
 
 import cv2
 import numpy as np
-import torch
-from PIL import Image, ImageOps
-from sam2.build_sam import build_sam2
-from sam2.modeling.sam2_base import SAM2Base
-from sam2.sam2_image_predictor import SAM2ImagePredictor
-
-from config import KA_DATA_DIR, PROJECT_ROOT, SEED
+from PIL import Image
 
 
-MAX_REGION_FRACTION: float = 0.70
-MIN_REGION_FRACTION: float = 0.05
+MIN_REGION_PIXELS: int = 5
+MAX_COMPACT_NOISE_PIXELS: int = 40
+MAX_NOISE_LENGTH_PX: int = 16
+MAX_TEXTURE_FRAGMENT_LENGTH_PX: int = 32
+MIN_TEXTURE_CORE_FRACTION: float = 0.60
+MIN_STROKE_ASPECT_RATIO: float = 2.2
 POINTS_PER_REGION: int = 5
 DEFAULT_OUTPUT_SIZE: tuple[int, int] = (160, 160)
-SAM_MODEL_CONFIG: str = "configs/sam2.1/sam2.1_hiera_s.yaml"
+ADAPTIVE_THRESHOLD_OFFSET: int = 10
+CropBox = tuple[int, int, int, int]
 
 
-""" create SAM predictor with weights exist"""
-def create_sam_predictor(device_name: str = "cpu") -> SAM2ImagePredictor:
-    model_path: Path = PROJECT_ROOT / "checkpoints" / "sam2.1_hiera_small.pt"
-    if not model_path.is_file():
-        raise FileNotFoundError(f"SAM2 model file not found: {model_path}")
+class ThresholdMethod(Enum):
+    ADAPTIVE = "Adaptive"
+    OTSU = "Otsu"
 
-    sam_model: SAM2Base = build_sam2(
-        config_file=SAM_MODEL_CONFIG,
-        ckpt_path=str(model_path),
-        device=device_name,
-        mode="eval",
-    )
-    return SAM2ImagePredictor(sam_model)
 
-""" seuil image and clean"""
+# binarize the image and remove small fragments
 def seuil_image(
-        rgb: np.ndarray,
-        rng: np.random.Generator
+    rgb: np.ndarray,
+    *,
+    method: ThresholdMethod = ThresholdMethod.ADAPTIVE,
+    adaptive_offset: int = ADAPTIVE_THRESHOLD_OFFSET,
+) -> np.ndarray:
+    return _remove_small_regions(binarize_image(rgb, method, adaptive_offset=adaptive_offset))
+
+
+# threshold without discarding components that may form parts of a glyph
+def binarize_image(
+    rgb: np.ndarray, method: ThresholdMethod, *, adaptive_offset: int = ADAPTIVE_THRESHOLD_OFFSET,
 ) -> np.ndarray:
     gray: np.ndarray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    _, binary = cv2.threshold(
-        gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU
-    )
+    # smooth the stone texture before thresholding
+    blurred: np.ndarray = cv2.GaussianBlur(gray, (5, 5), 1.0)
+
+    if method is ThresholdMethod.OTSU:
+        # choose one threshold from the histogram of the whole image
+        _, binary = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    else:
+        # choose a local threshold with an odd window size
+        window_size: int = round(min(gray.shape) / 4)
+        block_size: int = max(3, min(101, 2 * (window_size // 2) + 1))
+        binary = cv2.adaptiveThreshold(
+            blurred,
+            maxValue=255,
+            adaptiveMethod=cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            thresholdType=cv2.THRESH_BINARY,
+            blockSize=block_size,
+            C=adaptive_offset,
+        )
+
     return binary
 
-"""
-return binary image cleaned,
-connection component
-and random sample point in component
-"""
-def find_prompt_groups(
-    rgb: np.ndarray,
-    rng: np.random.Generator,
-) -> tuple[tuple[np.ndarray, np.ndarray], list[np.ndarray]]:
-    
-    gray: np.ndarray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    _, light_binary = cv2.threshold(
-        gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU
-    )
-    dark_binary: np.ndarray = 255 - light_binary
-    clean_light: np.ndarray = np.zeros_like(light_binary)
-    clean_dark: np.ndarray = np.zeros_like(dark_binary)
-    groups: list[np.ndarray] = []
-
-    min_area: float = gray.size * MIN_REGION_FRACTION
-    max_area: float = gray.size * MAX_REGION_FRACTION
-    for binary, clean_binary in (
-        (light_binary, clean_light),
-        (dark_binary, clean_dark),
-    ):
-        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
-            binary, connectivity=8
-        )
-        # 0 as background, don't sample
-        for region_id in range(1, num_labels):
-            area: int = int(stats[region_id, cv2.CC_STAT_AREA])
-            if not min_area <= area <= max_area:
-                continue
-
-            region_mask: np.ndarray = labels == region_id
-            clean_binary[region_mask] = 255
-            ys, xs = np.nonzero(region_mask)
-            indices: np.ndarray = rng.choice(
-                xs.size, size=min(POINTS_PER_REGION, xs.size), replace=False
-            )
-            
-            points: np.ndarray = np.column_stack(
-                (xs[indices], ys[indices])
-            ).astype(np.float32)
-            groups.append(points)
-
-    return (clean_light, clean_dark), groups
-
-""" segement image by current prompt, return a mask(bool) with the same size of original iamge"""
-@torch.inference_mode()
-def segment_image(
-    predictor: SAM2ImagePredictor,
-    rgb: np.ndarray,
-    point_coords: np.ndarray,
-    point_labels: np.ndarray,
-    box: tuple[int, int, int, int] | None,
+# sample along a thin stroke or cover the five Ka zones
+def sample_region_points(
+    region_mask: np.ndarray, rng: np.random.Generator,
 ) -> np.ndarray:
-    if len(point_coords) != len(point_labels):
-        raise ValueError("Each prompt point must have a label")
-    if len(point_coords) == 0 and box is None:
-        raise ValueError("Please add points or a box")
+    ys, xs = np.nonzero(region_mask)
+    count = min(POINTS_PER_REGION, xs.size)
+    if count == 0:
+        return np.empty((0, 2), dtype=np.float32)
 
-    box_array: np.ndarray | None = (
-        None if box is None else np.array(box, dtype=np.float32)
+    # add a background border before measuring distance to the edge
+    padded = np.pad(region_mask.astype(np.uint8), 1)
+    distance_map = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_5)[1:-1, 1:-1]
+    thickness = distance_map[ys, xs]
+    coordinates = np.column_stack((xs, ys)).astype(np.float32)
+
+    # use a rotated box so vertical, horizontal, and diagonal strokes work alike
+    corners = cv2.boxPoints(cv2.minAreaRect(coordinates))
+    sides = corners[1:3] - corners[:2]
+    lengths = np.linalg.norm(sides, axis=1)
+    long_side = int(lengths.argmax())
+    if lengths[long_side] >= MIN_STROKE_ASPECT_RATIO * max(lengths[1 - long_side], 1.0):
+        axis = sides[long_side] / lengths[long_side]
+        return _sample_along_stroke(coordinates, thickness, axis, count, rng)
+
+    # use relative positions so wide and narrow glyphs use the same five zones
+    origin = coordinates.min(axis=0)
+    span = np.maximum(coordinates.max(axis=0) - origin, 1)
+    relative_positions = (coordinates - origin) / span
+    x, y = relative_positions.T
+    left, right = x < 0.35, x > 0.65
+    center = ~(left | right)
+    upper = y < 0.5
+    # inset the targets from the bounding box edges
+    near, far = 0.15, 0.85
+    target_zones = (
+        ((near, near), left & upper),
+        ((far, near), right & upper),
+        ((near, far), left & ~upper),
+        ((far, far), right & ~upper),
+        ((0.5, far), center & ~upper),
     )
+    selected: list[int] = []
+    for target, zone in target_zones:
+        candidates = np.flatnonzero(zone)
+        if candidates.size == 0:
+            continue
+        offset = relative_positions[candidates] - target
+        local_thickness = thickness[candidates]
+        # favor thicker stroke interiors near the target
+        edge_penalty = 1 - local_thickness / local_thickness.max()
+        costs = np.sum(offset * offset, axis=1) + 0.20 * edge_penalty
+        best = candidates[costs == costs.min()]
+        selected.append(int(rng.choice(best)))
 
-    predictor.set_image(rgb)
-    masks, _, _ = predictor.predict(
-        point_coords=point_coords if len(point_coords) > 0 else None,
-        point_labels=point_labels if len(point_coords) > 0 else None,
-        box=box_array,
-        multimask_output=False,
+    if len(selected) == count:
+        return coordinates[selected]
+
+    # fill missing zones with well-spaced points inside the available strokes
+    weights_squared = (0.35 + 0.65 * thickness / thickness.max()) ** 2
+    nearest_squared = np.full(xs.size, np.inf, dtype=np.float32)
+    for index in range(count):
+        if index == len(selected):
+            scores = thickness if index == 0 else nearest_squared * weights_squared
+            best = np.flatnonzero(scores == scores.max())
+            selected.append(int(rng.choice(best)))
+        offset = coordinates - coordinates[selected[index]]
+        nearest_squared = np.minimum(nearest_squared, np.sum(offset * offset, axis=1))
+    return coordinates[selected]
+
+
+# divide the long axis into equal sections and sample near each section's center
+def _sample_along_stroke(
+    coordinates: np.ndarray,
+    thickness: np.ndarray,
+    axis: np.ndarray,
+    count: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    projected = coordinates @ axis
+    start, end = projected.min(), projected.max()
+    positions = (projected - start) / (end - start)
+    available = np.ones(len(coordinates), dtype=bool)
+    selected: list[int] = []
+    for target in (np.arange(count) + 0.5) / count:
+        distances = np.abs(positions - target)
+        candidates = np.flatnonzero(available & (distances <= 0.5 / count))
+        if candidates.size == 0:
+            # use the nearest available stroke pixel if this section is empty
+            nearest = distances[available].min()
+            candidates = np.flatnonzero(available & (distances == nearest))
+        local_thickness = thickness[candidates]
+        edge_penalty = 1 - local_thickness / local_thickness.max()
+        costs = (count * distances[candidates]) ** 2 + 0.20 * edge_penalty
+        best = candidates[costs == costs.min()]
+        index = int(rng.choice(best))
+        selected.append(index)
+        available[index] = False
+
+    # put opposite ends first so reused negative points are spread out too
+    return coordinates[[selected[0], selected[-1], *selected[1:-1]]]
+
+
+# filter each region by its own size, geometry, and position
+def _filter_region_ids(labels: np.ndarray, stats: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    height, width = labels.shape
+    x, y, w, h, areas = stats.T
+    border_count = (
+        (x == 0).astype(np.int8) + (y == 0) + (x + w == width) + (y + h == height)
     )
-    return masks[0].astype(bool)
+    background = (border_count >= 3) & (areas >= labels.size / 2)
+    background[0] = True  # OpenCV reserves label 0 for the inverse of the current mask
+
+    rejected = (areas < MIN_REGION_PIXELS) & ~background
+    usable = ~background & ~rejected
+    lengths = np.maximum(w, h)
+    compact = (areas <= MAX_COMPACT_NOISE_PIXELS) & (lengths <= MAX_NOISE_LENGTH_PX)
+    core_kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    for region_id in np.flatnonzero(usable & (lengths <= MAX_TEXTURE_FRAGMENT_LENGTH_PX)):
+        left, top, w, h = stats[region_id, :4]
+        region = (labels[top:top + h, left:left + w] == region_id).astype(np.uint8)
+        _, (a, b), _ = cv2.minAreaRect(cv2.findNonZero(region))
+        if max(a, b) >= MIN_STROKE_ASPECT_RATIO * max(min(a, b), 1.0) or has_ka_strokes(region):
+            continue
+        if compact[region_id]:
+            rejected[region_id] = True
+            continue
+        # fine stone texture often has very few pixels with four foreground neighbors
+        core = cv2.erode(region, core_kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        core_fraction = cv2.countNonZero(core) / stats[region_id, cv2.CC_STAT_AREA]
+        rejected[region_id] = core_fraction < MIN_TEXTURE_CORE_FRACTION
+    return np.flatnonzero(rejected), np.flatnonzero(usable & ~rejected)
 
 
-""" calculate bounding box for foreground in mask"""
-def mask_to_box(mask: np.ndarray) -> tuple[int, int, int, int] | None:
-    if mask.ndim != 2:
-        raise ValueError("Mask must be a two-dimensional array")
-    ys, xs = np.nonzero(mask)
-    if xs.size == 0:
-        return None
+# protect thin U shapes that still have two arms and a continuous base
+def has_ka_strokes(region: np.ndarray, *, coverage: float = 0.80) -> bool:
+    height, width = region.shape
+    if min(height, width) < 5:
+        return False
+    third = width // 3
+    left_arm = np.any(region[:, :third], axis=1).mean()
+    right_arm = np.any(region[:, -third:], axis=1).mean()
+    base = np.any(region[2 * height // 3:, :], axis=0).mean()
+    opening = region[:2 * height // 3, third:-third]
+    return min(left_arm, right_arm, base) >= coverage and opening.mean() <= 0.30
 
-    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+# remove small spots and holes without erasing thin strokes with an opening
+def _remove_small_regions(binary: np.ndarray) -> np.ndarray:
+    cleaned = binary.copy()
+    for mask, fill_value in ((binary, 0), (255 - binary, 255)):
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        small_ids, _ = _filter_region_ids(labels, stats)
+        small = np.zeros(len(stats), dtype=bool)
+        small[small_ids] = True
+        cleaned[small[labels]] = fill_value
+    return cleaned
 
 
-"""prepare seuiled image"""
-def prepare_image_seuiled(
-        image: Image.Image,
-        rng: np.random.Generator,
+# prepare a cleaned binary image for the preview
+def prepare_binary_preview(
+    image: Image.Image,
+    *,
+    method: ThresholdMethod = ThresholdMethod.ADAPTIVE,
 ) -> Image.Image:
-    rgb: np.ndarray = np.array(image)
-    binary = seuil_image(rgb, rng)
-    image_seuiled: Image.Image = Image.fromarray(binary)
-    return image_seuiled
+    rgb = np.asarray(image.convert("RGB"))
+    return Image.fromarray(seuil_image(rgb, method=method))
 
-"""
-cut original image by current box,
-resize and fill padding with gaussian texture
-"""
+
+# crop from the RGB source, then prepare the crop for export or inference
 def prepare_processed_image(
     image: Image.Image,
-    crop_box: tuple[int, int, int, int],
+    crop_box: CropBox,
     output_size: tuple[int, int],
     rng: np.random.Generator,
     noise_std: float = 6.0,
@@ -154,29 +237,43 @@ def prepare_processed_image(
     left, top, right, bottom = crop_box
     if not (0 <= left < right <= image.width and 0 <= top < bottom <= image.height):
         raise ValueError("Crop box must be a non-empty region inside the image")
+    return resize_with_padding(image.crop(crop_box), output_size, rng, noise_std)
+
+
+# keep the crop aspect ratio and fill the rest with a matching texture
+def resize_with_padding(
+    crop: Image.Image,
+    output_size: tuple[int, int],
+    rng: np.random.Generator,
+    noise_std: float = 6.0,
+) -> Image.Image:
     target_width, target_height = output_size
     if target_width <= 0 or target_height <= 0:
         raise ValueError("Output dimensions must be positive")
+    if crop.width <= 0 or crop.height <= 0:
+        raise ValueError("Crop dimensions must be positive")
     if noise_std < 0:
         raise ValueError("Background noise standard deviation cannot be negative")
 
-    crop: Image.Image = image.convert("RGB").crop(crop_box)
+    crop = crop.convert("RGB")
     scale: float = min(target_width / crop.width, target_height / crop.height)
-    # evit 0 size
     resized_width: int = min(target_width, max(1, round(crop.width * scale)))
     resized_height: int = min(target_height, max(1, round(crop.height * scale)))
     resized: Image.Image = crop.resize(
         (resized_width, resized_height), resample=Image.Resampling.LANCZOS
     )
 
-    result: Image.Image = _create_gaussian_background(crop, output_size, rng, noise_std)
+    if resized.size == output_size:
+        return resized
+
+    result = _create_gaussian_background(crop, output_size, rng, noise_std)
     offset_x: int = (target_width - resized_width) // 2
     offset_y: int = (target_height - resized_height) // 2
     result.paste(resized, (offset_x, offset_y))
     return result
 
 
-""" return a gaussin texture for this image (mean + vriance)"""
+# use the median RGB border color as the center of the Gaussian texture
 def _create_gaussian_background(
     crop: Image.Image,
     output_size: tuple[int, int],
@@ -190,25 +287,9 @@ def _create_gaussian_background(
     )
     background_color: np.ndarray = np.median(border_pixels, axis=0)
     width, height = output_size
-    # all channel shoule be changed together
+    # apply the same noise to all channels so the padding keeps its color
     noise: np.ndarray = rng.normal(0.0, noise_std, size=(height, width, 1))
     background_pixels: np.ndarray = np.clip(
         background_color + noise, 0, 255
     ).astype(np.uint8)
     return Image.fromarray(background_pixels)
-
-
-def main() -> None:
-    with Image.open(KA_DATA_DIR / "KIU_556.png") as image:
-        rgb: np.ndarray = np.array(ImageOps.exif_transpose(image).convert("RGB"))
-    rng: np.random.Generator = np.random.default_rng(SEED)
-    _, groups = find_prompt_groups(rgb, rng)
-    preview: np.ndarray = rgb.copy()
-    for points in groups:
-        for x, y in points:
-            cv2.circle(preview, (int(x), int(y)), 3, (0, 255, 0), thickness=-1)
-    Image.fromarray(preview).show()
-
-
-if __name__ == "__main__":
-    main()

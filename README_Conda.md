@@ -47,7 +47,7 @@ conda activate glyphnet-linux
 
 L’environnement Linux installe la version CUDA 13.0 de PyTorch et ses bibliothèques d’exécution, même sur les machines où l’entraînement se fait sur CPU. Pour utiliser l’accélération NVIDIA, vérifiez avec `nvidia-smi` que la carte est détectée et que le pilote est au moins en version 580.65.06. [Compatibilité CUDA et pilotes NVIDIA](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
 
-Conda installe Python et pip, puis pip installe les six bibliothèques utilisées par le projet et leurs dépendances indirectes.
+Conda installe Python et pip, puis pip installe les bibliothèques déclarées dans le fichier d’environnement et leurs dépendances.
 
 Dans un nouveau terminal, réactivez l’environnement choisi. Dans VS Code, sélectionnez-le via **Python: Select Interpreter**.
 
