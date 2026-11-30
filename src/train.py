@@ -1,4 +1,5 @@
 import argparse
+from functools import reduce
 import json
 import shutil
 import pandas as pd
@@ -107,35 +108,6 @@ def train_epochs(train_loader, clean_train_loader, val_loader, model, loss_fn, o
 
     return history
 
-def compare_to_best(model_name: str, current_dir: Path = CONFIG.getDirName()):
-    current_model_dir: Path = current_dir / model_name
-    current_history_path: Path = current_model_dir / TRAINING_HISTORY_FILE
-    current_history: Any = None
-    if not current_history_path.exists():
-        return
-    try:
-        current_history = json.loads(current_history_path.read_text(encoding="utf-8"))
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-        return
-    
-    best_model_dir: Path = BEST_CONFIG_DIR / model_name
-    best_history_path: Path = best_model_dir / TRAINING_HISTORY_FILE
-    best_history: Any = None
-    if not best_history_path.exists():
-        return
-    try:
-        best_history = json.loads(best_history_path.read_text(encoding="utf-8"))
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-        pass
-
-    current_score: float = current_history["report"]["macro avg"]["f1-score"]
-    best_score: float = 0. if best_history is None else best_history["report"]["macro avg"]["f1-score"]
-    if current_score > best_score:
-        print(f"found new model with score {current_score}")
-        if best_model_dir.exists():
-            shutil.rmtree(best_model_dir)
-        shutil.copytree(current_model_dir, best_model_dir)
-
 def main(verbose: bool = True, dry_run: bool = False):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--multiprocess", action="store_true", help="train multiple models at the same time")
@@ -155,7 +127,7 @@ def main(verbose: bool = True, dry_run: bool = False):
     models: list[str] = df.columns[1:].array
     for model_name in models: 
         if dry_run:
-            compare_to_best(BEST_CONFIG_DIR / model_name)
+            compare_to_best(model_name)
             continue
         if model_name not in df.columns[1:].array:
             print(f"\"{model_name}\" should be in {df.columns[1:].array}\nskipping...")
@@ -230,7 +202,7 @@ def main(verbose: bool = True, dry_run: bool = False):
         )
         plot_training_history(history_path, output_dir, model_name, verbose)
         
-        compare_to_best(output_dir, BEST_CONFIG_DIR / model_name)
+        compare_to_best(model_name)
         
         if verbose:
             print(f"saved everything in: {output_dir}")

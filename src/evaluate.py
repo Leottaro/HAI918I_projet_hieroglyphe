@@ -1,4 +1,6 @@
+from functools import reduce
 import json
+import shutil
 import pandas as pd
 import torch
 
@@ -202,45 +204,46 @@ def report_results(y_true: list[int], y_pred: list[int], class_to_idx: dict[str,
 
     return {k:v for k,v in report_metrics.items() if k not in class_to_idx}
 
-
+def compare_to_best(model_name: str, config_dir: Path = OUTPUT_DIR / CONFIG.getDirName()):
+    current_model_dir: Path = config_dir / model_name
+    current_history_path: Path = current_model_dir / TRAINING_HISTORY_FILE
+    current_history: Any = None
+    if not current_history_path.exists():
+        return
+    try:
+        current_history = json.loads(current_history_path.read_text(encoding="utf-8"))
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return
+    
+    for best_name, metrics in BEST_CONFIG_METRICS.items():
+        best_model_dir: Path = BEST_OUTPUT_DIR / best_name / model_name
+        best_history_path: Path = best_model_dir / TRAINING_HISTORY_FILE
+        best_history: Any = None
+        try:
+            best_history = json.loads(best_history_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            pass
+            
+        current_score: float = reduce((lambda value, key: value[key]), metrics, current_history["report"])
+        best_score: float = 0. if best_history is None else reduce((lambda value, key: value[key]), metrics, best_history["report"])
+        if current_score > best_score:
+            print(f"found new model with score {current_score}")
+            if best_model_dir.exists():
+                shutil.rmtree(best_model_dir)
+            shutil.copytree(current_model_dir, best_model_dir)
 
 def main():
-    torch.manual_seed(CONFIG.seed)
-    
-    df: pd.DataFrame = pd.read_csv(DATA_DIR / "Tableau_imagette_MB.csv")
-    df = df[~df["Deno"].str.match(R"^.* \([0-9]+\)$")] # filter to keep single sign images
-    
-    models: list[str] = df.columns[1:].array
-    for model_name in models:       
-        df2 = df[df[model_name].notna()]
-    
-        image_paths: list[Path] = [DATA_DIR / (deno.strip() +".png") for deno in df2["Deno"].array]
-    
-        labels: list[str] = df2[model_name].array
-        
-        try:
-            class_to_idx, train_loader, train_eval_loader, val_loader, test_loader = read_dataset(image_paths, labels)
-        except:
-            continue
-        
-        output_dir: Path = PROJECT_ROOT / "outputs" / model_name / str(CONFIG.epochs)
-        model_path = output_dir / MODEL_FILE
-        
-        model: Glyphnet
-        trained_class_to_idx: dict[str, int]
-        try:
-            model, trained_class_to_idx = load_model(model_path)
-        except:
-            continue
-        
-        history_path: Path = output_dir / TRAINING_HISTORY_FILE
-        plot_training_history(history_path, output_dir, model_name)
-        
-        # draw training curves (loss and accuracy)
-        matrix_path: Path = output_dir / CONFUSION_MATRIX_FILE
-        y_true, y_pred = collect_predictions(model, test_loader)
-        report_results(y_true, y_pred, trained_class_to_idx, matrix_path, model_name)
+    set_seed(CONFIG.seed)
 
+    BEST_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    for config_dir in OUTPUT_DIR.iterdir():
+        if not config_dir.is_dir() or config_dir == BEST_OUTPUT_DIR:
+            continue
+
+        for model_dir in config_dir.iterdir():
+            if model_dir.is_dir():
+                compare_to_best(model_dir.name, config_dir)
 
 if __name__ == "__main__":
     main()

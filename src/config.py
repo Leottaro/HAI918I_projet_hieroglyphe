@@ -23,13 +23,13 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 DATA_DIR: Path = PROJECT_ROOT / "Image_DAO_Sith_Treated"
 TRAINING_IMG_LOG_DIR: Path = PROJECT_ROOT / "Training_Image_DAO_Sith"
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
-BEST_CONFIG_DIR = OUTPUT_DIR / "best"
+BEST_OUTPUT_DIR = OUTPUT_DIR / "best"
 
 MODEL_FILE: str = "model.pt"
 CONFUSION_MATRIX_FILE: str = "confusion_matrix.png"
 TRAINING_HISTORY_FILE: str = "training_history.json"
 
-AUGMENTATION_TRANSFORMS = {
+AUGMENTATION_TRANSFORMS: dict[str, A.BasicTransform] = {
     "all": A.Compose([
         A.Affine(
             p=1.,
@@ -42,6 +42,12 @@ AUGMENTATION_TRANSFORMS = {
         A.GaussNoise(p=1., std_range=(0.025, 0.025)),
         A.RandomBrightnessContrast(p=1., brightness_limit=(-0.25, 0.25), contrast_limit=(-0.25, 0.25)),
     ]),
+}
+
+BEST_CONFIG_METRICS: dict[str, list[str]] = {
+    "accuracy": ["accuracy"],
+    "avg_f1": ["macro avg", "f1-score"],
+    "weighted_f1": ["weighted avg", "f1-score"],
 }
 
 class Config(dict):
