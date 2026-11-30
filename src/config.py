@@ -57,7 +57,7 @@ class Config(dict):
     test_ratio: float = 0.15
     
     image_size: int = 128
-    epochs: int = 256
+    epochs: int = 64
     batch_size: int = 2
     learning_rate: float = 1e-4
     max_augmentation_percent: float = 1.

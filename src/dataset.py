@@ -81,7 +81,7 @@ class HieroglyphDataset(Dataset):
             transform_name = random.choice(list(AUGMENTATION_TRANSFORMS.keys()))
             image = AUGMENTATION_TRANSFORMS[transform_name](image=image)["image"]
             save_image = True
-            img_test_path = img_test_path.with_name(f"{img_test_path.stem}_{transform_name}{img_test_path.suffix}")
+            img_test_path = img_test_path.with_name(f"{img_test_path.stem}_augment_{transform_name}{img_test_path.suffix}")
 
         image = Image.fromarray(image)
         if save_image and not img_test_path.exists():
@@ -212,7 +212,7 @@ def read_dataset(image_paths: list[Path], labels: list[str]) -> tuple[dict[str, 
         samples=train_samples,
         class_to_idx=class_to_idx,
         batch_size=CONFIG.batch_size,
-        augment=False,
+        augment=True,
         shuffle=False,
         num_workers=0,
     )
@@ -220,7 +220,7 @@ def read_dataset(image_paths: list[Path], labels: list[str]) -> tuple[dict[str, 
         samples=val_samples,
         class_to_idx=class_to_idx,
         batch_size=CONFIG.batch_size,
-        augment=False,
+        augment=True,
         shuffle=False,
         num_workers=0
     )
@@ -228,7 +228,7 @@ def read_dataset(image_paths: list[Path], labels: list[str]) -> tuple[dict[str, 
         samples=test_samples,
         class_to_idx=class_to_idx,
         batch_size=CONFIG.batch_size,
-        augment=False,
+        augment=True,
         shuffle=False,
         num_workers=0
     )
