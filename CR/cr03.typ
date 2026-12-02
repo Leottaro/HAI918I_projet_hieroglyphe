@@ -83,13 +83,13 @@
       stack(
         spacing: 8pt,
         [*Sans augmentation*],
-        image("../common/images/glyphnet_trained_30_epochs_loss.png", width: 100%, height: 260pt, fit: "contain"),
+        image("images/glyphnet_trained_30_epochs_loss.png", width: 100%, height: 260pt, fit: "contain"),
       ),
       stack(
         spacing: 8pt,
         [*Avec augmentation*],
         image(
-          "../common/images/glyphnet_trained_128_epochs_loss-augmented.png",
+          "images/glyphnet_trained_128_epochs_loss-augmented.png",
           width: 100%,
           height: 260pt,
           fit: "contain",
@@ -111,13 +111,13 @@
       stack(
         spacing: 8pt,
         [*Sans augmentation*],
-        image("../common/images/glyphnet_trained_30_epochs_accuracy.png", width: 100%, height: 260pt, fit: "contain"),
+        image("images/glyphnet_trained_30_epochs_accuracy.png", width: 100%, height: 260pt, fit: "contain"),
       ),
       stack(
         spacing: 8pt,
         [*Avec augmentation*],
         image(
-          "../common/images/glyphnet_trained_128_epochs_accuracy-augmented.png",
+          "images/glyphnet_trained_128_epochs_accuracy-augmented.png",
           width: 100%,
           height: 260pt,
           fit: "contain",
@@ -196,7 +196,7 @@
   ][
     #align(center)[
       #figure(
-        image("../common/images/exemple_auto_segmentation.png", width: 100%),
+        image("images/exemple_auto_segmentation.png", width: 100%),
         caption: [Exemple d'auto segmentation.],
       ) <exemple-auto-segmentation>
     ]
@@ -229,7 +229,7 @@
   #set par(leading: 0.65em, spacing: 1.5em)
   #v(40pt)
   #bibliography(
-    "../common/references.bib",
+    "references.bib",
     title: none,
     style: "ieee",
   )

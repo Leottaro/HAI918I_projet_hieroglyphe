@@ -46,7 +46,7 @@
   ][
     #align(center)[
       #figure(
-        image("../common/images/ka_exemple.png", height: 40%),
+        image("images/ka_exemple.png", height: 40%),
         caption: "Variantes graphiques du signe ka.",
       ) <fig-ka>
     ]
@@ -97,7 +97,7 @@
     #v(0.3em)
     #figure(
       image(
-        "../common/images/end_to_end_CNN.png",
+        "images/end_to_end_CNN.png",
         width: 100%,
         height: 4cm,
         fit: "contain",
@@ -112,7 +112,7 @@
 
     #figure(
       image(
-        "../common/images/apprentissage_métrique.png",
+        "images/apprentissage_métrique.png",
         width: 100%,
         height: 5cm,
         fit: "contain",
@@ -150,7 +150,7 @@
 #set text(size: 12pt)
 
 #bibliography(
-  "../common/references.bib",
+  "references.bib",
   title: none,
   style: "ieee",
 )

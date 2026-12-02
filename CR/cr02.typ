@@ -80,10 +80,10 @@
   - Sélection des *40 classes les plus représentées* pour les premiers essais de classification.
 ][
   #align(center)[
-    #image("../common/images/exemple_image_glyphnet_01.png", width: 100%, height: 125pt, fit: "contain")
+    #image("images/exemple_image_glyphnet_01.png", width: 100%, height: 125pt, fit: "contain")
     #v(20pt)
     #figure(
-      image("../common/images/exemple_image_glyphnet_02.png", width: 100%, height: 125pt, fit: "contain"),
+      image("images/exemple_image_glyphnet_02.png", width: 100%, height: 125pt, fit: "contain"),
       caption: [Exemples d’images du jeu de données public.],
     ) <fig-exemples-donnees>
   ]
@@ -113,7 +113,7 @@
   ][
     #align(center)[
       #figure(
-        image("../common/images/structure_glyphnet.png", height: 302pt, fit: "contain"),
+        image("images/structure_glyphnet.png", height: 302pt, fit: "contain"),
         caption: [Architecture de l’article @barucci2021glyphnet.],
       ) <fig-architecture-glyphnet>
     ]
@@ -141,12 +141,12 @@
   #v(12pt)
   #cols(columns: (1fr, 1fr), gutter: 24pt)[
     #figure(
-      image("../common/images/glyphnet_trained_30_epochs_loss.png", width: 100%, height: 205pt, fit: "contain"),
+      image("images/glyphnet_trained_30_epochs_loss.png", width: 100%, height: 205pt, fit: "contain"),
       caption: [Évolution de la perte sur 30 époques.],
     ) <fig-perte-entrainement>
   ][
     #figure(
-      image("../common/images/glyphnet_trained_30_epochs_accuracy.png", width: 100%, height: 205pt, fit: "contain"),
+      image("images/glyphnet_trained_30_epochs_accuracy.png", width: 100%, height: 205pt, fit: "contain"),
       caption: [Évolution de l’exactitude sur 30 époques.],
     ) <fig-exactitude-entrainement>
   ]
@@ -174,7 +174,7 @@
   ][
     #align(center)[
       #figure(
-        image("../common/images/glyphnet_epochs_15_confusion_matrix.png", width: 100%, height: 290pt, fit: "contain"),
+        image("images/glyphnet_epochs_15_confusion_matrix.png", width: 100%, height: 290pt, fit: "contain"),
         caption: [Matrice de confusion du modèle à 15 époques.],
       ) <fig-matrice-confusion>
     ]
@@ -230,7 +230,7 @@
   #set par(leading: 0.65em, spacing: 1.5em)
   #v(40pt)
   #bibliography(
-    "../common/references.bib",
+    "references.bib",
     title: none,
     style: "ieee",
   )
