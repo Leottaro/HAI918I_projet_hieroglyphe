@@ -344,8 +344,8 @@ def _stroke_kind(mask: np.ndarray) -> tuple[StrokeKind, float] | None:
     upper = mask[:max(1, 2 * height // 3)]
     lower = mask[2 * height // 3:]
     if min(height, width) >= MIN_KA_SIZE and has_ka_strokes(mask, coverage=0.72):
-        middle = mask[:max(1, height // 5), width // 3:width - width // 3]
-        if np.any(middle, axis=0).mean() < 0.65:
+        middle_up = mask[:max(1, height // 5), width // 3:width - width // 3]
+        if np.any(middle_up, axis=0).mean() < 0.65:
             return "ka", width / 2
 
     _, xs = np.nonzero(upper)

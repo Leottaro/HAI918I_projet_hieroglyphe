@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 from math import ceil, floor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PIL import Image
 from PIL.ImageQt import fromqpixmap
@@ -10,11 +13,15 @@ from PySide6.QtWidgets import (
     QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsScene,
+    QGraphicsSimpleTextItem,
     QGraphicsView,
     QWidget,
 )
 
 from pretreatment import CropBox
+
+if TYPE_CHECKING:
+    from ka_binary import KaPrediction
 
 
 class SelectionBox(QGraphicsRectItem):
@@ -22,16 +29,51 @@ class SelectionBox(QGraphicsRectItem):
     def __init__(self, bounds: QRectF, candidate_index: int | None = None) -> None:
         super().__init__()
         self.bounds = bounds
-        color = (
+        self.unscored_color = (
             QColor("#ffd54f") if candidate_index is None
             else QColor.fromHsv((205 + candidate_index * 137) % 360, 205, 230)
         )
-        pen = QPen(color, 4)
+        pen = QPen(self.unscored_color, 4)
         pen.setCosmetic(True)
         self.setPen(pen)
         self.setZValue(5)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
+        self.prediction: KaPrediction | None = None
+        self.score_background = QGraphicsRectItem(self)
+        self.score_background.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        self.score_background.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.score_background.setPen(QPen(Qt.PenStyle.NoPen))
+        self.score_background.hide()
+        self.score_text = QGraphicsSimpleTextItem(self.score_background)
+        self.score_text.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.score_text.setBrush(QColor("white"))
+        self.score_text.setPos(4, 2)
+
+    # attach the classifier result to this rectangle and keep its label readable at any zoom
+    def set_prediction(self, prediction: KaPrediction | None) -> None:
+        self.prediction = prediction
+        pen = self.pen()
+        pen.setColor(self.unscored_color)
+        pen.setStyle(Qt.PenStyle.SolidLine)
+        if prediction is None:
+            self.score_background.hide()
+            self.setToolTip("")
+        else:
+            is_ka = prediction.label == "ka"
+            label = "Ka" if is_ka else "Non-Ka"
+            text = f"{label} · P(Ka) {prediction.ka_probability:.1%}"
+            pen.setColor(QColor("#37c77a" if is_ka else "#b6b8bf"))
+            if not is_ka:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            self.score_text.setText(text)
+            size = self.score_text.boundingRect()
+            self.score_background.setRect(0, 0, size.width() + 8, size.height() + 4)
+            self.score_background.setBrush(QColor("#145238" if is_ka else "#323740"))
+            self.score_background.setPos(self.rect().topLeft())
+            self.score_background.show()
+            self.setToolTip(text)
+        self.setPen(pen)
 
     # keep the moved rectangle inside the original image
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object) -> object:
@@ -50,6 +92,9 @@ class SelectionBox(QGraphicsRectItem):
                     min(value.y(), self.bounds.bottom() - rect.bottom()),
                 ),
             )
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.prediction is not None:
+            # moving the frame changes the crop, so the old score is no longer valid
+            self.set_prediction(None)
         return super().itemChange(change, value)
 
 
@@ -118,9 +163,28 @@ class ImageCanvas(QGraphicsView):
     def get_crop_box(self) -> CropBox | None:
         return self._crop_box_for_item(self.box_item) if self.box_item is not None else None
 
+    def get_active_prediction(self) -> KaPrediction | None:
+        return self.box_item.prediction if self.box_item is not None else None
+
+    def set_active_prediction(self, prediction: KaPrediction) -> None:
+        if self.box_item is not None:
+            self.box_item.set_prediction(prediction)
+
     # read all boxes in display order, including edits
     def get_crop_boxes(self) -> list[CropBox]:
         return [crop for box in self.box_items if (crop := self._crop_box_for_item(box)) is not None]
+
+    def get_crop_results(self) -> list[tuple[CropBox, KaPrediction | None]]:
+        return [
+            (crop, item.prediction)
+            for item in self.box_items
+            if (crop := self._crop_box_for_item(item)) is not None
+        ]
+
+    def set_crop_predictions(self, predictions: list[KaPrediction | None]) -> None:
+        items = [item for item in self.box_items if self._crop_box_for_item(item) is not None]
+        for item, prediction in zip(items, predictions, strict=True):
+            item.set_prediction(prediction)
 
     def _crop_box_for_item(self, item: SelectionBox) -> CropBox | None:
         rect: QRectF = item.mapRectToScene(item.rect()).intersected(self.image_item.boundingRect())
@@ -129,7 +193,7 @@ class ImageCanvas(QGraphicsView):
         return floor(rect.left()), floor(rect.top()), ceil(rect.right()), ceil(rect.bottom())
 
     # display candidates and select the first one
-    def show_crop_boxes(self, boxes: list[CropBox]) -> None:
+    def show_crop_boxes(self, boxes: list[CropBox], predictions: list[KaPrediction] | None = None) -> None:
         self.clear_draft_box()
         self.clear_boxes()
         for index, (left, top, right, bottom) in enumerate(boxes):
@@ -137,6 +201,8 @@ class ImageCanvas(QGraphicsView):
             item.setRect(QRectF(left, top, right - left, bottom - top))
             self.graphics_scene.addItem(item)
             self.box_items.append(item)
+        if predictions is not None:
+            self.set_crop_predictions(predictions)
         if self.box_items:
             self._activate_box(self.box_items[0])
 

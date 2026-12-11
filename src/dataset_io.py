@@ -1,7 +1,13 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PIL import Image
+
+if TYPE_CHECKING:
+    from ka_binary import KaPrediction
 
 
 SUPPORTED_IMAGE_SUFFIXES: frozenset[str] = frozenset(
@@ -46,13 +52,15 @@ def save_crop(
     source_path: Path,
     label: str | None,
     crop_box: tuple[int, int, int, int],
+    *,
+    prediction: KaPrediction | None = None,
 ) -> Path:
     output_path: Path = get_available_output_path(directory, filename)
     file = output_path.open("xb")
     try:
         with file:
             image.save(file, format="PNG")
-        _append_sample_metadata(directory, output_path, source_path, label, image.size, crop_box)
+        _append_sample_metadata(directory, output_path, source_path, label, image.size, crop_box, prediction)
     except OSError:
         output_path.unlink(missing_ok=True)
         raise
@@ -67,6 +75,7 @@ def _append_sample_metadata(
     label: str | None,
     image_size: tuple[int, int],
     crop_box: tuple[int, int, int, int],
+    prediction: KaPrediction | None = None,
 ) -> None:
     record: dict[str, object] = {
         "output_file": output_path.name,
@@ -75,6 +84,10 @@ def _append_sample_metadata(
         "image_size": list(image_size),
         "crop_box": list(crop_box),
     }
+    # keep model predictions separate from human labels used for training
+    if prediction is not None:
+        record["predicted_label"] = prediction.label
+        record["ka_probability"] = prediction.ka_probability
     metadata_path: Path = directory / "metadata.jsonl"
     with metadata_path.open("a", encoding="utf-8") as file:
         file.write(json.dumps(record, ensure_ascii=False) + "\n")

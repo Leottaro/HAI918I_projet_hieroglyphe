@@ -16,3 +16,15 @@ IMAGE_SIZE: tuple[int, int] = (75, 50)
 device = torch.accelerator.current_accelerator().type if torch.accelerator.is_available() else "cpu"
 
 SEED: int = 42
+
+# settings for the Ka / non-Ka Glyphnet experiment
+KA_BINARY_DATA_DIR: Path = PROJECT_ROOT / "data" / "ka_binary"
+KA_BINARY_OUTPUT_DIR: Path = PROJECT_ROOT / "outputs" / "ka_binary"
+KA_BINARY_CHECKPOINT: Path = KA_BINARY_OUTPUT_DIR / "glyphnet_ka_binary.pt"
+KA_BINARY_IMAGE_SIZE: tuple[int, int] = (160, 160)  # width, height
+KA_BINARY_BATCH_SIZE: int = 16
+KA_BINARY_EPOCHS: int = 12
+KA_BINARY_LEARNING_RATE: float = 1e-3
+KA_BINARY_VAL_FRACTION: float = 0.15
+KA_BINARY_TEST_FRACTION: float = 0.15
+KA_BINARY_NEGATIVES_PER_POSITIVE: int = 5

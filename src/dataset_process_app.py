@@ -29,10 +29,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config import CROP_FILTER_CHECKPOINT, SEED
-from crop_filter import FILTER_INPUT_SIZE, predict_character_mask
+from config import KA_BINARY_BATCH_SIZE, KA_BINARY_CHECKPOINT, SEED
 from dataset_io import find_image_paths, save_crop
 from image_canvas import ImageCanvas
+from ka_binary import KaClassifier, KaPrediction
 from ka_candidates import find_ka_candidates_combined
 from pretreatment import (
     DEFAULT_OUTPUT_SIZE,
@@ -90,15 +90,8 @@ class DatasetProcessWindow(QMainWindow):
         self.source_filename_label: QLabel = QLabel("No image selected", panel)
         self.source_filename_label.setWordWrap(True)
         self.image_canvas: ImageCanvas = ImageCanvas(panel)
-        hint_label: QLabel = QLabel(
-            "Shift + left: draw a box | Click or drag its border: select or move\n"
-            "Ctrl + left or middle drag: pan | Wheel: zoom",
-            panel,
-        )
-        hint_label.setWordWrap(True)
         layout.addWidget(self.source_filename_label)
         layout.addWidget(self.image_canvas, stretch=1)
-        layout.addWidget(hint_label)
         return panel
 
     # place the threshold selector above the binary preview
@@ -115,8 +108,6 @@ class DatasetProcessWindow(QMainWindow):
         threshold_row = QHBoxLayout()
         threshold_row.addWidget(QLabel("Binarized image", panel))
         self.threshold_method_combo: QComboBox = QComboBox(panel)
-        self.threshold_method_combo.setAccessibleName("Threshold method")
-        self.threshold_method_combo.setToolTip("Threshold shown in the preview and preferred for overlapping candidates")
         for method in ThresholdMethod:
             self.threshold_method_combo.addItem(method.value, method)
         threshold_row.addWidget(self.threshold_method_combo)
@@ -174,7 +165,7 @@ class DatasetProcessWindow(QMainWindow):
         self.delete_selected_button = QPushButton("Delete selected", parent)
         self.clear_boxes_button = QPushButton("Clear boxes", parent)
         self.find_ka_button = QPushButton("Find Ka crops", parent)
-        self.find_ka_button.setToolTip("Find candidates using Adaptive and Otsu thresholding.")
+        self.find_ka_button.setToolTip("Find candidate crops and classify each one with Glyphnet.")
         tools_layout.addWidget(self.fit_image_button, 0, 0)
         tools_layout.addWidget(self.delete_selected_button, 0, 1)
         tools_layout.addWidget(self.clear_boxes_button, 1, 0)
@@ -211,13 +202,15 @@ class DatasetProcessWindow(QMainWindow):
         self.preview_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.preview_label.installEventFilter(self)
         self.update_preview_button: QPushButton = QPushButton("Update preview", parent)
+        self.classify_button = QPushButton("Classify image or crop", parent)
         layout.addWidget(self.preview_label)
         layout.addWidget(self.update_preview_button)
+        layout.addWidget(self.classify_button)
 
     def _build_save_controls(self, layout: QVBoxLayout, parent: QWidget) -> None:
         self.class_label_edit: QLineEdit = QLineEdit(parent)
-        self.class_label_edit.setPlaceholderText("class1 / class2 / class3")
-        self.class_label_edit.setToolTip("Use character or background to label training crops for the optional filter.")
+        self.class_label_edit.setPlaceholderText("ka / non_ka")
+        self.class_label_edit.setToolTip("Use ka or non_ka to label crops for binary training.")
         self.filename_edit: QLineEdit = QLineEdit(parent)
         self.filename_edit.setPlaceholderText("output.png")
         for edit in (self.class_label_edit, self.filename_edit):
@@ -229,10 +222,8 @@ class DatasetProcessWindow(QMainWindow):
         self.save_button: QPushButton = QPushButton("Save character", parent)
         self.save_crops_button: QPushButton = QPushButton("Save candidate crops", parent)
         self.save_crops_button.setToolTip("Save all displayed crops as padded, resized RGB images")
-        self.use_crop_filter: QCheckBox = QCheckBox("Filter characters on export", parent)
-        self.use_crop_filter.setChecked(CROP_FILTER_CHECKPOINT.is_file())
-        self.use_crop_filter.setEnabled(CROP_FILTER_CHECKPOINT.is_file())
-        self.use_crop_filter.setToolTip("Optional character/background model. Train it with crop_filter.py.")
+        self.use_crop_filter: QCheckBox = QCheckBox("Keep only Ka predictions on export", parent)
+        self.use_crop_filter.setToolTip("Export only crops labeled Ka by the classifier.")
         layout.addLayout(metadata_layout)
         layout.addWidget(self.save_button)
         layout.addWidget(self.use_crop_filter)
@@ -263,6 +254,7 @@ class DatasetProcessWindow(QMainWindow):
         self.output_height_spinbox.valueChanged.connect(self._clear_processed_preview)
         self.find_ka_button.clicked.connect(self.find_ka_crops)
         self.update_preview_button.clicked.connect(self.update_preview)
+        self.classify_button.clicked.connect(self.classify_current_image)
         self.previous_button.clicked.connect(self.load_previous_image)
         self.next_button.clicked.connect(self.load_next_image)
         self.save_button.clicked.connect(self.save_current_result)
@@ -346,7 +338,7 @@ class DatasetProcessWindow(QMainWindow):
             self.output_directory = Path(selected_path).resolve()
             self.output_directory_label.setText(str(self.output_directory))
 
-    # detect candidate boxes in source image coordinates
+    # detect candidate boxes, then classify the corresponding crops from the original image
     def find_ka_crops(self) -> None:
         image = self.image_canvas.get_original_image()
         if image is None:
@@ -354,15 +346,43 @@ class DatasetProcessWindow(QMainWindow):
             return
         method: ThresholdMethod = self.threshold_method_combo.currentData()
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        predictions: list[KaPrediction] | None = None
+        classifier_error: str | None = None
         try:
             candidates, retried = find_ka_candidates_combined(np.asarray(image), self.detector_rng, method)
+            boxes = [candidate.box for candidate in candidates]
+            if boxes:
+                try:
+                    predictions = self._classify_boxes(image, boxes)
+                except FileNotFoundError:
+                    classifier_error = "Ka model checkpoint unavailable."
+                except (OSError, ValueError, RuntimeError, KeyError, UnpicklingError) as error:
+                    classifier_error = f"Classification failed: {error}"
         finally:
             QApplication.restoreOverrideCursor()
-        self.image_canvas.show_crop_boxes([candidate.box for candidate in candidates])
-        message = f"Found {len(candidates)} candidate crops."
-        if retried:
+        self.image_canvas.show_crop_boxes(boxes, predictions)
+        message = f"Found {len(boxes)} candidate crops."
+        if predictions is not None:
+            message += f" Glyphnet labeled {sum(result.label == 'ka' for result in predictions)} as Ka."
+        elif classifier_error is not None:
+            message += f" {classifier_error} Boxes are unscored."
+        elif retried:
             message += " Tried a looser adaptive threshold."
         self.statusBar().showMessage(message)
+
+    # use the checkpoint's input size and keep only a batch of prepared crops in memory
+    def _classify_boxes(self, image: Image.Image, boxes: list[CropBox]) -> list[KaPrediction]:
+        if not boxes:
+            return []
+        classifier = KaClassifier.load(KA_BINARY_CHECKPOINT)
+        predictions: list[KaPrediction] = []
+        for start in range(0, len(boxes), KA_BINARY_BATCH_SIZE):
+            crops = [
+                self._prepare_crop(image, box, output_size=classifier.image_size)
+                for box in boxes[start:start + KA_BINARY_BATCH_SIZE]
+            ]
+            predictions.extend(classifier.predict(crops, batch_size=KA_BINARY_BATCH_SIZE))
+        return predictions
 
     def update_binary_preview(self) -> None:
         image = self.image_canvas.get_original_image()
@@ -378,9 +398,11 @@ class DatasetProcessWindow(QMainWindow):
         return self.output_width_spinbox.value(), self.output_height_spinbox.value()
 
     # reproduce the padding for the same crop in preview, export and inference
-    def _prepare_crop(self, image: Image.Image, box: CropBox) -> Image.Image:
+    def _prepare_crop(
+        self, image: Image.Image, box: CropBox, *, output_size: tuple[int, int] | None = None,
+    ) -> Image.Image:
         rng = np.random.default_rng([SEED, *box])
-        return prepare_processed_image(image, box, self._output_size(), rng)
+        return prepare_processed_image(image, box, output_size or self._output_size(), rng)
 
     def update_preview(self) -> None:
         image = self.image_canvas.get_original_image()
@@ -397,6 +419,31 @@ class DatasetProcessWindow(QMainWindow):
             return
         self.preview_pixmap = QPixmap.fromImage(ImageQt(crop))
         self._show_preview()
+
+    # classify the active crop or an image opened as an already cropped sample
+    def classify_current_image(self) -> None:
+        image = self.image_canvas.get_original_image()
+        if image is None:
+            self.statusBar().showMessage("Please open an image first")
+            return
+        if not KA_BINARY_CHECKPOINT.is_file():
+            self.statusBar().showMessage("Train the Ka model with train_ka_binary.py first")
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            box = self.image_canvas.get_crop_box()
+            if box is None:
+                prediction = KaClassifier.load(KA_BINARY_CHECKPOINT).predict([image])[0]
+            else:
+                prediction = self._classify_boxes(image, [box])[0]
+                self.image_canvas.set_active_prediction(prediction)
+        except (OSError, ValueError, RuntimeError, KeyError, UnpicklingError) as error:
+            QMessageBox.warning(self, "Classification failed", str(error))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        label = "Ka" if prediction.label == "ka" else "Non-Ka"
+        self.statusBar().showMessage(f"{label} · P(Ka) {prediction.ka_probability:.1%}")
 
     def _clear_processed_preview(self) -> None:
         self.preview_pixmap = None
@@ -435,7 +482,7 @@ class DatasetProcessWindow(QMainWindow):
 
 
 
-    # prepare all candidate crops, then optionally classify the prepared images
+    # export each crop with its displayed prediction and optionally exclude non-Ka boxes
     def save_candidate_crops(self) -> None:
         image = self.image_canvas.get_original_image()
         source_path, directory = self.current_source_path, self.output_directory
@@ -445,33 +492,32 @@ class DatasetProcessWindow(QMainWindow):
         if directory is None:
             self.statusBar().showMessage("Please select an output directory")
             return
-        boxes = self.image_canvas.get_crop_boxes()
-        if not boxes:
+        results = self.image_canvas.get_crop_results()
+        if not results:
             self.statusBar().showMessage("No candidate boxes to save")
             return
 
         use_filter = self.use_crop_filter.isChecked()
-        if use_filter and self._output_size() != FILTER_INPUT_SIZE:
-            width, height = FILTER_INPUT_SIZE
-            self.statusBar().showMessage(f"The crop filter expects {width} × {height} output.")
-            return
-
         saved = 0
         rejected = 0
         stage = "Export failed"
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            prepared = ((box, self._prepare_crop(image, box)) for box in boxes)
             if use_filter:
-                stage = "Crop filter failed"
-                batch = list(prepared)
-                keep = predict_character_mask([crop for _, crop in batch], CROP_FILTER_CHECKPOINT)
-                rejected = keep.count(False)
-                prepared = (item for item, accepted in zip(batch, keep, strict=True) if accepted)
+                stage = "Classification failed"
+                unscored_boxes = [box for box, prediction in results if prediction is None]
+                if unscored_boxes:
+                    new_predictions = iter(self._classify_boxes(image, unscored_boxes))
+                    results = [(box, prediction or next(new_predictions)) for box, prediction in results]
+                    self.image_canvas.set_crop_predictions([prediction for _, prediction in results])
             stage = "Export failed"
-            for index, (box, crop) in enumerate(prepared, start=1):
-                filename = f"{source_path.stem}_crop_{index:03d}.png"
-                save_crop(crop, directory, filename, source_path, None, box)
+            for box, prediction in results:
+                if use_filter and prediction is not None and prediction.label == "non_ka":
+                    rejected += 1
+                    continue
+                crop = self._prepare_crop(image, box)
+                filename = f"{source_path.stem}_crop_{saved + 1:03d}.png"
+                save_crop(crop, directory, filename, source_path, None, box, prediction=prediction)
                 saved += 1
         except (OSError, ValueError, RuntimeError, KeyError, UnpicklingError) as error:
             QMessageBox.warning(self, stage, f"{saved} crops saved. {error}")
@@ -481,7 +527,7 @@ class DatasetProcessWindow(QMainWindow):
 
         message = f"Saved {saved} candidate crops."
         if use_filter:
-            message += f" Rejected {rejected} as background."
+            message += f" Rejected {rejected} as non-Ka."
         self.statusBar().showMessage(message)
 
     def save_current_result(self) -> None:
@@ -498,7 +544,10 @@ class DatasetProcessWindow(QMainWindow):
         filename = self.filename_edit.text().strip()
         try:
             crop = self._prepare_crop(image, box)
-            output_path = save_crop(crop, directory, filename, source_path, label, box)
+            output_path = save_crop(
+                crop, directory, filename, source_path, label, box,
+                prediction=self.image_canvas.get_active_prediction(),
+            )
         except ValueError as error:
             self.statusBar().showMessage(str(error))
             return

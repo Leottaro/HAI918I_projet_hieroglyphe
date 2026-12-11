@@ -3,6 +3,7 @@
 
 # Downloaded datasets
 /data/
+/outputs/ka_binary/
 
 ### dotenv ###
 .env
