@@ -1,6 +1,5 @@
 import json
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from typing import Sequence
 
@@ -12,14 +11,12 @@ from torch.utils.data import Dataset
 from torchvision.transforms.functional import to_tensor
 
 from config import SEED
-from dataset_io import SUPPORTED_IMAGE_SUFFIXES
 from glyphnet import Glyphnet
 from pretreatment import resize_with_padding
 
 
 CLASS_TO_IDX = {"non_ka": 0, "ka": 1}
 NOISE_DIRECTORY = "ka_bruit"
-CLASS_DIRECTORIES = {"non_ka": ("non_ka", "ka_negative", NOISE_DIRECTORY), "ka": ("ka", "ka_positive")}
 PREPROCESSING = "grayscale-letterbox-v1"
 
 
@@ -44,55 +41,30 @@ def read_crop(path: Path) -> Image.Image:
 
 def load_ka_samples(directory: Path) -> list[KaSample]:
     samples: list[KaSample] = []
-    registered: set[Path] = set()
     manifest = directory / "metadata.jsonl"
-    if manifest.is_file():
-        with manifest.open(encoding="utf-8") as file:
-            for line in file:
-                if not line.strip():
-                    continue
-                record = json.loads(line)
-                relative = Path(record["output_file"])
-                if relative.is_absolute() or ".." in relative.parts:
-                    raise ValueError(f"Invalid crop path in {manifest}: {relative}")
-                path = directory / relative
-                registered.add(path)
-                label = record.get("label")
-                if not isinstance(label, str):
-                    continue
-                label = label.strip().casefold()
-                if label not in CLASS_TO_IDX:
-                    continue
-                source = str(record.get("source_file") or relative)
-                is_noise = relative.parts[0] == NOISE_DIRECTORY
-                if is_noise and label != "non_ka":
-                    raise ValueError(f"Noise crop must have label non_ka: {relative}")
-                samples.append(KaSample(path, CLASS_TO_IDX[label], source, is_noise))
+    with manifest.open(encoding="utf-8") as file:
+        for line in file:
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            label = str(record.get("label") or "").strip().casefold()
+            if label not in CLASS_TO_IDX:
+                continue
 
-    # labeled exports keep their source metadata; additional files can be added by folder
-    samples.extend(
-        KaSample(path, target, path.relative_to(directory).as_posix(), name == NOISE_DIRECTORY)
-        for label, target in CLASS_TO_IDX.items()
-        for name in CLASS_DIRECTORIES[label]
-        for path in sorted((directory / name).rglob("*"))
-        if path not in registered and path.is_file() and path.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
-    )
+            relative = Path(record["output_file"])
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"Invalid crop path in {manifest}: {relative}")
+            is_noise = relative.parts[0] == NOISE_DIRECTORY
+            if is_noise and label != "non_ka":
+                raise ValueError(f"Noise crop must have label non_ka: {relative}")
 
-    # Keep every noise file, and keep at most one ordinary crop per pixel identity.
-    unique: dict[tuple[tuple[int, int], bytes], KaSample] = {}
-    noise_by_path: dict[Path, KaSample] = {}
-    for sample in samples:
-        gray = read_crop(sample.path).convert("L")
-        key = gray.size, sha256(gray.tobytes()).digest()
-        previous = unique.setdefault(key, sample)
-        if previous.target != sample.target:
-            raise ValueError(f"Identical crops have opposite labels: {previous.path}, {sample.path}")
-        if sample.is_noise:
-            noise_by_path[sample.path] = sample
-            unique[key] = sample
-    if {sample.target for sample in unique.values()} != set(CLASS_TO_IDX.values()):
-        raise ValueError(f"Add labeled ka and non_ka crops to {directory}.")
-    return [sample for sample in unique.values() if not sample.is_noise] + list(noise_by_path.values())
+            samples.append(KaSample(
+                path=directory / relative,
+                target=CLASS_TO_IDX[label],
+                source=str(record.get("source_file") or relative),
+                is_noise=is_noise,
+            ))
+    return samples
 
 
 # use the same image conversion for the dataset and for inference
