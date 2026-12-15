@@ -13,3 +13,4 @@ dependencies:
       - "matplotlib==3.11.2"
       - "opencv-python-headless"
       - "PySide6"
+      - "albumentationsx[headless]==2.7.4"

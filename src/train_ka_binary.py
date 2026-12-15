@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -54,6 +54,13 @@ def split_samples(samples: list[KaSample]) -> tuple[list[KaSample], list[KaSampl
     )
     return train, val, test
 
+def add_augmented_positives(train: list[KaSample]) -> list[KaSample]:
+    augmented_positives: list[KaSample] = [
+        replace(sample, augment=True)
+        for sample in train
+        if sample.target == CLASS_TO_IDX["ka"]
+    ]
+    return train + augmented_positives
 
 def run_epoch(
     model: Glyphnet,
@@ -102,18 +109,19 @@ def summarize_metrics(total_loss: float, counts: list[int]) -> Metrics:
 # rotate the training negatives while keeping every training positive in each epoch
 def sample_training_epoch(samples: list[KaSample], epoch: int) -> list[KaSample]:
     positives = [sample for sample in samples if sample.target == CLASS_TO_IDX["ka"]]
+    original_positive_count: int = sum(1 for sample in positives if not sample.augment)
     noise = [sample for sample in samples if sample.is_noise]
     negatives = [sample for sample in samples if sample.target == CLASS_TO_IDX["non_ka"] and not sample.is_noise]
     if KA_BINARY_NEGATIVES_PER_POSITIVE < 1:
         raise ValueError("Set at least one training negative per positive.")
     rng = np.random.default_rng(SEED + epoch)
-    negative_count = min(len(negatives), max(0, KA_BINARY_NEGATIVES_PER_POSITIVE * len(positives) - len(noise)))
+    negative_count = min(len(negatives), max(0, KA_BINARY_NEGATIVES_PER_POSITIVE * original_positive_count - len(noise)))
     negative_ids = rng.choice(len(negatives), size=negative_count, replace=False)
     return positives + noise + [negatives[index] for index in negative_ids]
 
 
-def make_loader(samples: list[KaSample], *, shuffle: bool = False) -> DataLoader:
-    dataset = KaCropDataset(samples, KA_BINARY_IMAGE_SIZE)
+def make_loader(samples: list[KaSample], *, shuffle: bool = False, augmentation_seed: int | None = None,) -> DataLoader:
+    dataset = KaCropDataset(samples, KA_BINARY_IMAGE_SIZE, augmentation_seed=augmentation_seed,)
     return DataLoader(dataset, batch_size=KA_BINARY_BATCH_SIZE, shuffle=shuffle)
 
 
@@ -156,6 +164,9 @@ def main() -> None:
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from error
 
+    # data augmentation
+    train = add_augmented_positives(train)
+
     val_loader = make_loader(val)
     model = Glyphnet(num_classes=len(CLASS_TO_IDX)).to(target_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=KA_BINARY_LEARNING_RATE)
@@ -187,13 +198,13 @@ def main() -> None:
             print(f"Training per epoch: {counts[1]} Ka, {counts[0]} non-Ka")
             print(f"Noise crops included in every epoch: {sum(sample.is_noise for sample in samples)}")
 
-        train_loader = make_loader(samples, shuffle=True)
+        train_loader = make_loader(samples, shuffle=True, augmentation_seed=SEED + epoch,)
         training = run_epoch(model, train_loader, loss_fn, target_device, optimizer)
         validation = run_epoch(model, val_loader, eval_loss, target_device)
         assert validation.balanced_accuracy is not None
         history.append({"epoch": epoch, "train": asdict(training), "validation": asdict(validation)})
         print(
-            f"Epoch {epoch:02d}/{KA_BINARY_EPOCHS}  train loss {training.loss:.4f}  "
+            f"Epoch {epoch:02d}/{KA_BINARY_EPOCHS}  train loss {training.loss:.4f}  train balanced acc {training.balanced_accuracy:.1f}"
             f"val loss {validation.loss:.4f}  val balanced acc {validation.balanced_accuracy:.1%}  "
             f"val Ka recall {validation.ka_recall:.1%}",
             flush=True,

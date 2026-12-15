@@ -14,6 +14,10 @@ from config import SEED
 from glyphnet import Glyphnet
 from pretreatment import resize_with_padding
 
+import albumentations as A
+
+from augment_ka_binary import augment_ka_image, build_ka_augmentation
+
 
 CLASS_TO_IDX = {"non_ka": 0, "ka": 1}
 NOISE_DIRECTORY = "ka_bruit"
@@ -26,7 +30,7 @@ class KaSample:
     target: int
     source: str
     is_noise: bool = False
-
+    augment: bool =False
 
 @dataclass(frozen=True)
 class KaPrediction:
@@ -75,16 +79,25 @@ def ka_input_tensor(image: Image.Image, image_size: tuple[int, int]) -> Tensor:
 
 
 class KaCropDataset(Dataset[tuple[Tensor, int]]):
-    def __init__(self, samples: Sequence[KaSample], image_size: tuple[int, int]) -> None:
+    def __init__(self, samples: Sequence[KaSample], image_size: tuple[int, int],  augmentation_seed: int | None = None,) -> None:
         self.samples = samples
         self.image_size = image_size
+        self.augmentation: A.Compose | None = None
+        if augmentation_seed is not None:
+            self.augmentation = build_ka_augmentation(seed=augmentation_seed)
 
     def __len__(self) -> int:
         return len(self.samples)
 
     def __getitem__(self, index: int) -> tuple[Tensor, int]:
         sample = self.samples[index]
-        return ka_input_tensor(read_crop(sample.path), self.image_size), sample.target
+        image: Image.Image = read_crop(sample.path)
+        if sample.augment:
+            if self.augmentation is None:
+                raise ValueError("An augmentation seed is required for augmented samples.")
+            image = augment_ka_image(image, self.augmentation)
+
+        return ka_input_tensor(image, self.image_size), sample.target
 
 
 class KaClassifier:
