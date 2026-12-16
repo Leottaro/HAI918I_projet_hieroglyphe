@@ -6,7 +6,7 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 import torch
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, GroupShuffleSplit
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -21,6 +21,7 @@ from config import (
     KA_BINARY_OUTPUT_DIR,
     KA_BINARY_TEST_FRACTION,
     KA_BINARY_VAL_FRACTION,
+    KA_BINARY_WEIGHT_DECAY,
     SEED,
     device,
 )
@@ -39,20 +40,42 @@ class Metrics:
     confusion: list[list[int]]
 
 
-def split_samples(samples: list[KaSample]) -> tuple[list[KaSample], list[KaSample], list[KaSample]]:
-    held_fraction = KA_BINARY_VAL_FRACTION + KA_BINARY_TEST_FRACTION
+def split_by_source(
+    samples: list[KaSample],
+    fraction: float,
+) -> tuple[list[KaSample], list[KaSample]]:
+    sources: list[str] = [sample.source for sample in samples]
+    splitter = GroupShuffleSplit(
+        n_splits=1,
+        test_size=fraction,
+        random_state=SEED,
+    )
+    first_indices, second_indices = next(
+        splitter.split(samples, groups=sources)
+    )
 
-    train, held = train_test_split(
-        samples,
-        test_size=held_fraction,
-        random_state=SEED,
-    )
-    val, test = train_test_split(
+    first: list[KaSample] = [samples[index] for index in first_indices]
+    second: list[KaSample] = [samples[index] for index in second_indices]
+    return first, second
+
+
+def split_samples(
+    samples: list[KaSample],
+) -> tuple[list[KaSample], list[KaSample], list[KaSample]]:
+    held_fraction = KA_BINARY_VAL_FRACTION + KA_BINARY_TEST_FRACTION
+    train, held = split_by_source(samples, held_fraction)
+    val, test = split_by_source(
         held,
-        test_size=KA_BINARY_TEST_FRACTION / held_fraction,
-        random_state=SEED,
+        KA_BINARY_TEST_FRACTION / held_fraction,
     )
+
+    expected_labels = set(CLASS_TO_IDX.values())
+    for name, subset in (("train", train), ("validation", val), ("test", test)):
+        if {sample.target for sample in subset} != expected_labels:
+            raise ValueError(f"{name} must contain both Ka and non-Ka samples.")
+
     return train, val, test
+
 
 def add_augmented_positives(train: list[KaSample]) -> list[KaSample]:
     augmented_positives: list[KaSample] = [
@@ -120,9 +143,15 @@ def sample_training_epoch(samples: list[KaSample], epoch: int) -> list[KaSample]
     return positives + noise + [negatives[index] for index in negative_ids]
 
 
-def make_loader(samples: list[KaSample], *, shuffle: bool = False, augmentation_seed: int | None = None,) -> DataLoader:
+def make_loader(
+    samples: list[KaSample],
+    *,
+    batch_size: int = KA_BINARY_BATCH_SIZE,
+    shuffle: bool = False,
+    augmentation_seed: int | None = None,
+) -> DataLoader:
     dataset = KaCropDataset(samples, KA_BINARY_IMAGE_SIZE, augmentation_seed=augmentation_seed,)
-    return DataLoader(dataset, batch_size=KA_BINARY_BATCH_SIZE, shuffle=shuffle)
+    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
 
 
 # evaluate the test split once and retain its per-source results
@@ -169,7 +198,7 @@ def main() -> None:
 
     val_loader = make_loader(val)
     model = Glyphnet(num_classes=len(CLASS_TO_IDX)).to(target_device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=KA_BINARY_LEARNING_RATE)
+    optimizer = torch.optim.Adam(model.parameters(), lr=KA_BINARY_LEARNING_RATE, weight_decay=KA_BINARY_WEIGHT_DECAY)
     loss_fn: nn.CrossEntropyLoss | None = None
     eval_loss = nn.CrossEntropyLoss(reduction="none")
 
@@ -204,7 +233,7 @@ def main() -> None:
         assert validation.balanced_accuracy is not None
         history.append({"epoch": epoch, "train": asdict(training), "validation": asdict(validation)})
         print(
-            f"Epoch {epoch:02d}/{KA_BINARY_EPOCHS}  train loss {training.loss:.4f}  train balanced acc {training.balanced_accuracy:.1f}"
+            f"Epoch {epoch:02d}/{KA_BINARY_EPOCHS}  train loss {training.loss:.4f}  train balanced acc {training.balanced_accuracy:.1f} "
             f"val loss {validation.loss:.4f}  val balanced acc {validation.balanced_accuracy:.1%}  "
             f"val Ka recall {validation.ka_recall:.1%}",
             flush=True,

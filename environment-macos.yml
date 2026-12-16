@@ -14,3 +14,4 @@ dependencies:
       - "opencv-python-headless"
       - "PySide6"
       - "albumentationsx[headless]==2.7.4"
+      - "optuna"
