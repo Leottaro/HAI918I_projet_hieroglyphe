@@ -2,7 +2,7 @@
 # Edit at https://www.toptal.com/developers/gitignore?templates=venv,latex,python,dotenv
 
 # Downloaded datasets
-/data/
+# /data/
 /outputs/ka_binary/
 
 ### dotenv ###
